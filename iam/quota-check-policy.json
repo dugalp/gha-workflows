@@ -5,6 +5,8 @@
     "Action": [
       "servicequotas:GetServiceQuota",
       "servicequotas:GetAWSDefaultServiceQuota",
+      "servicequotas:ListRequestedServiceQuotaChangeHistory",
+      "ec2:DescribeRegions",
       "ec2:DescribeVpcs",
       "ec2:DescribeInternetGateways",
       "ec2:DescribeSecurityGroups",

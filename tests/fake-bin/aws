@@ -12,9 +12,11 @@ import os
 import sys
 
 SCENARIOS = {
-    "ok": {"vpcs": 1, "instances": 1, "nats": 0},
-    "over": {"vpcs": 4, "instances": 7, "nats": 5},
+    "ok": {"vpcs": 1, "instances": 1, "nats": 0, "open_requests": 0},
+    # 20 open quota increase requests, one of them for Network ACLs per VPC.
+    "over": {"vpcs": 4, "instances": 7, "nats": 5, "open_requests": 20},
 }
+REGIONS = ["ap-southeast-2", "us-east-1"]
 
 # quota code: (name AWS reports, limit)
 QUOTAS = {
@@ -53,11 +55,29 @@ def values(args, flag):
     return out
 
 
+def open_requests(region, state):
+    """Pending requests, split evenly across REGIONS. The first is for NACLs per VPC."""
+    total, index = state["open_requests"], REGIONS.index(region)
+    mine = range(index, total, len(REGIONS))
+    return [{"ServiceCode": "vpc", "QuotaCode": "L-B4A6D682", "Status": "PENDING"} if i == 0 else
+            {"ServiceCode": "ec2", "QuotaCode": f"L-FAKE{i:04}", "Status": "CASE_OPENED"}
+            for i in mine]
+
+
 def answer(service, op, args, state):
     if service == "service-quotas" and op in ("get-service-quota", "get-aws-default-service-quota"):
         code = values(args, "--quota-code")[0]
         name, limit = QUOTAS[code]
         return {"Quota": {"QuotaCode": code, "QuotaName": name, "Value": float(limit)}}
+    if service == "service-quotas" and op == "list-requested-service-quota-change-history":
+        region = values(args, "--region")[0]
+        if region not in REGIONS:
+            raise LookupError(f"fake aws: Region {region} is not enabled")
+        # Closed requests stay in the history and must be ignored.
+        closed = [{"ServiceCode": "ec2", "QuotaCode": "L-CLOSED", "Status": "APPROVED"}]
+        return {"RequestedQuotas": open_requests(region, state) + closed}
+    if (service, op) == ("ec2", "describe-regions"):
+        return {"Regions": [{"RegionName": r, "OptInStatus": "opt-in-not-required"} for r in REGIONS]}
     if service == "ec2":
         if op == "describe-instance-types":
             types = values(args, "--instance-types")

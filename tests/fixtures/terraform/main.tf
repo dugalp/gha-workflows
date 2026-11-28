@@ -63,6 +63,13 @@ resource "aws_nat_gateway" "main" {
   subnet_id     = aws_subnet.public.id
 }
 
+# 300 is above the fake account's 200, so the apply would open an increase request.
+resource "aws_servicequotas_service_quota" "nacls_per_vpc" {
+  service_code = "vpc"
+  quota_code   = "L-B4A6D682" # Network ACLs per VPC
+  value        = 300
+}
+
 resource "aws_instance" "app" {
   ami           = "ami-12345678"
   instance_type = "m5.2xlarge"

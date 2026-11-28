@@ -25,6 +25,16 @@ Standard On-Demand vCPUs (`aws_instance` only), ALBs, NLBs, RDS DB instances,
 subnets per VPC, network ACLs per VPC, rules per network ACL (per direction) and
 rules per security group (per direction, IPv4 and IPv6 separately, prefix lists weighted).
 
+### Quota increase requests
+`aws_servicequotas_service_quota` opens an increase request when its value is above the
+current quota. AWS rejects the apply with `QuotaExceededException` when too many are open:
+20 per account across all Regions, 2 per opt-in Region and 1 per quota. These caps are fixed,
+so they are built into `scripts/quota_requests.py` rather than read from Service Quotas.
+- Open means `PENDING` or `CASE_OPENED`. AWS does not define "active", so this is an inference.
+- Every enabled Region's request history is read, one call per Region, but only when the
+  plan would open a request.
+- A value unknown at plan time is assumed to open a request.
+
 ### Network checks
 - All subnets and ACLs in not-yet-created VPCs are pooled as if they shared one new VPC.
 - A standalone rule on a new group that cannot be traced to it (for example, an ID passed

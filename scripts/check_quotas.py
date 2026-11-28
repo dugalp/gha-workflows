@@ -12,6 +12,7 @@ import subprocess
 import sys
 from collections import Counter
 
+import quota_requests
 from network_quotas import NACL_TYPES, SG_TYPES, Network
 
 # key: (service, quota code, text expected in the quota name)
@@ -232,9 +233,9 @@ def check_nat(region, nats):
         yield "unknown AZ (worst case)", busiest, unresolved
 
 
-def evaluate(regions, plan, warnings):
+def evaluate(regions, plan, warnings, default_region):
     """Return rows of (region, quota, used, added, limit)."""
-    rows = []
+    rows = quota_requests.rows(plan, default_region, aws, CheckError, warnings)
     for region, demand in sorted(regions.items()):
         for key, added in sorted(demand["count"].items()):
             if added > 0:
@@ -283,7 +284,7 @@ def main(argv=None):
         if "format_version" not in plan or plan.get("errored"):
             raise CheckError("Not a complete `terraform show -json` plan")
         regions, warnings = analyse_plan(plan, args.region)
-        rows = evaluate(regions, plan, warnings)
+        rows = evaluate(regions, plan, warnings, args.region)
     except (CheckError, OSError, ValueError, KeyError, IndexError) as err:
         print(f"::error::Quota check could not complete: {err!r}", file=sys.stderr)
         return 2

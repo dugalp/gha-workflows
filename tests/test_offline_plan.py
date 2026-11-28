@@ -68,6 +68,8 @@ class OfflinePlanTests(unittest.TestCase):
         self.assertRow(out, "SG ingress IPv4 rules on aws_security_group.web | 0 | 2 | 60 | ok")
         self.assertRow(out, "SG egress IPv4 rules on aws_security_group.web | 0 | 1 | 60 | ok")
         self.assertRow(out, "NAT gateways in unknown AZ (worst case) | 0 | 1 | 5 | ok")
+        self.assertIn("| all Regions | Open quota increase requests per account | 0 | 1 | 20 | ok |", out)
+        self.assertRow(out, "Open increase requests for vpc L-B4A6D682 | 0 | 1 | 1 | ok")
 
     def test_over_quota(self):
         result = self.check("over")
@@ -77,6 +79,8 @@ class OfflinePlanTests(unittest.TestCase):
         self.assertRow(out, "Standard On-Demand vCPUs | 28 | 8 | 32 | **EXCEEDED**")
         self.assertRow(out, "NAT gateways in unknown AZ (worst case) | 5 | 1 | 5 | **EXCEEDED**")
         self.assertIn("::error::ap-southeast-2: VPCs per Region would be 6, limit 5", out)
+        self.assertIn("| all Regions | Open quota increase requests per account | 20 | 1 | 20 | **EXCEEDED** |", out)
+        self.assertRow(out, "Open increase requests for vpc L-B4A6D682 | 1 | 1 | 1 | **EXCEEDED**")
 
     def test_access_denied_fails_closed(self):
         result = self.check("denied")

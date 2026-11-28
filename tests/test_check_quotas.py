@@ -155,5 +155,85 @@ class NetworkTests(unittest.TestCase):
         self.assertEqual(self.run_check(changes), 1)                 # 80 pooled
 
 
+def quota_request(value=300, actions=("create",), before=None, region=None):
+    after = {"service_code": "vpc", "quota_code": "L-B4A6D682", "value": value}
+    if region:
+        after["region"] = region
+    return rc("aws_servicequotas_service_quota", actions, before, after)
+
+
+class QuotaRequestTests(unittest.TestCase):
+    """open: [(region, service code, quota code, status)] already in the request history."""
+
+    def run_check(self, changes, open=(), current=200, opt_in=False):
+        def call(region, service, op, *args):
+            if op == "get-service-quota":
+                return {"Quota": {"QuotaName": "Network ACLs per VPC", "Value": current}}
+            if op == "describe-regions":
+                return {"Regions": [
+                    {"RegionName": "ap-southeast-2",
+                     "OptInStatus": "opted-in" if opt_in else "opt-in-not-required"},
+                    {"RegionName": "us-east-1", "OptInStatus": "opt-in-not-required"}]}
+            if op == "list-requested-service-quota-change-history":
+                return {"RequestedQuotas": [
+                    {"ServiceCode": s, "QuotaCode": c, "Status": status}
+                    for r, s, c, status in open if r == region]}
+            raise AssertionError(f"unexpected call {service} {op}")
+
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as f:
+            json.dump({"format_version": "1.2", "resource_changes": changes}, f)
+            f.flush()
+            with mock.patch.object(cq, "aws", call):
+                return cq.main([f.name, "--region", "ap-southeast-2"])
+
+    @staticmethod
+    def others(n, region="us-east-1", status="PENDING"):
+        return [(region, "ec2", f"L-OTHER{i:03}", status) for i in range(n)]
+
+    def test_request_with_room(self):
+        self.assertEqual(self.run_check([quota_request()]), 0)
+
+    def test_no_request_when_quota_already_high_enough(self):
+        # 20 open requests would fail the check if this plan requested an increase.
+        self.assertEqual(self.run_check([quota_request(200)], open=self.others(20)), 0)
+        self.assertEqual(self.run_check(
+            [quota_request(300, ("update",), {"value": 300})], open=self.others(20)), 0)
+
+    def test_same_quota_already_open(self):
+        for status in ("PENDING", "CASE_OPENED"):
+            existing = [("ap-southeast-2", "vpc", "L-B4A6D682", status)]
+            self.assertEqual(self.run_check([quota_request()], open=existing), 1)
+        # Same quota open in another Region does not block this one.
+        self.assertEqual(self.run_check(
+            [quota_request()], open=[("us-east-1", "vpc", "L-B4A6D682", "PENDING")]), 0)
+
+    def test_two_requests_for_one_quota(self):
+        second = quota_request()
+        second["address"] = "aws_servicequotas_service_quota.y"
+        self.assertEqual(self.run_check([quota_request(), second]), 1)
+
+    def test_account_wide_cap_counts_every_region(self):
+        self.assertEqual(self.run_check([quota_request()], open=self.others(19)), 0)
+        twenty = self.others(10) + self.others(10, "ap-southeast-2", "CASE_OPENED")
+        self.assertEqual(self.run_check([quota_request()], open=twenty), 1)
+
+    def test_closed_requests_do_not_count(self):
+        closed = [r for s in ("APPROVED", "DENIED", "CASE_CLOSED", "NOT_APPROVED")
+                  for r in self.others(10, status=s)]
+        self.assertEqual(self.run_check([quota_request()], open=closed), 0)
+
+    def test_opt_in_region_cap(self):
+        two = self.others(2, "ap-southeast-2")
+        self.assertEqual(self.run_check([quota_request()], open=two, opt_in=True), 1)
+        self.assertEqual(self.run_check([quota_request()], open=two), 0)
+
+    def test_unknown_value_assumed_to_request(self):
+        change = quota_request()
+        del change["change"]["after"]["value"]
+        change["change"]["after_unknown"] = {"value": True}
+        existing = [("ap-southeast-2", "vpc", "L-B4A6D682", "PENDING")]
+        self.assertEqual(self.run_check([change], open=existing), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
