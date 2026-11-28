@@ -1,0 +1,24 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": [
+      "servicequotas:GetServiceQuota",
+      "servicequotas:GetAWSDefaultServiceQuota",
+      "ec2:DescribeVpcs",
+      "ec2:DescribeInternetGateways",
+      "ec2:DescribeSecurityGroups",
+      "ec2:DescribeAddresses",
+      "ec2:DescribeNatGateways",
+      "ec2:DescribeSubnets",
+      "ec2:DescribeNetworkAcls",
+      "ec2:DescribeSecurityGroupRules",
+      "ec2:DescribeManagedPrefixLists",
+      "ec2:DescribeInstances",
+      "ec2:DescribeInstanceTypes",
+      "elasticloadbalancing:DescribeLoadBalancers",
+      "rds:DescribeDBInstances"
+    ],
+    "Resource": "*"
+  }]
+}

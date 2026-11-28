@@ -1,0 +1,40 @@
+name: terraform-quota-check
+
+on:
+  pull_request:  # no path filter, so it is safe to make this a required check
+
+permissions:
+  contents: read
+  id-token: write  # AWS OIDC
+
+env:
+  AWS_REGION: ap-southeast-2   # change to your default provider region
+  TF_DIR: terraform            # change to your root module directory
+
+jobs:
+  speculative-plan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false  # keeps `show -json` output clean
+
+      - name: Init
+        run: terraform -chdir="$TF_DIR" init -input=false
+
+      - name: Speculative plan
+        run: terraform -chdir="$TF_DIR" plan -input=false -lock=false -out=tfplan
+
+      # Plan JSON can contain secrets: keep it in RUNNER_TEMP, never upload it.
+      - name: Export plan
+        run: terraform -chdir="$TF_DIR" show -json tfplan > "$RUNNER_TEMP/plan.json"
+
+      - name: Check AWS quotas
+        run: python3 scripts/check_quotas.py "$RUNNER_TEMP/plan.json" --region "$AWS_REGION"
