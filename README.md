@@ -11,6 +11,11 @@ Runs a speculative `terraform plan` on each pull request and fails if it would e
 
 Tests: `python3 -m unittest discover tests`
 
+`tests/test_offline_plan.py` runs a real `terraform plan` of `tests/fixtures/terraform`
+(dummy keys, no AWS access) and checks it against a fake `aws` CLI in `tests/fake-bin`.
+It is skipped when Terraform is not installed; the `quota-check-tests` workflow always runs it.
+Set `FAKE_AWS_SCENARIO` to `ok`, `over` or `denied` to try the fake CLI by hand.
+
 ## Exit codes
 0 within quota, 1 would exceed, 2 could not verify (also fails the job).
 

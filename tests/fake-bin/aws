@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Stand-in for the AWS CLI in tests: answers the read-only calls check_quotas.py makes.
+
+FAKE_AWS_SCENARIO sets the pretend account:
+  ok      plenty of room under every quota (the default)
+  over    close to the VPC, vCPU and NAT gateway limits
+  denied  every call fails with AccessDenied
+Any call without a canned answer fails loudly, so a gap shows up as exit code 2.
+"""
+import json
+import os
+import sys
+
+SCENARIOS = {
+    "ok": {"vpcs": 1, "instances": 1, "nats": 0},
+    "over": {"vpcs": 4, "instances": 7, "nats": 5},
+}
+
+# quota code: (name AWS reports, limit)
+QUOTAS = {
+    "L-F678F1CE": ("VPCs per Region", 5),
+    "L-A4707A72": ("Internet gateways per Region", 5),
+    "L-E79EC296": ("VPC security groups per Region", 2500),
+    "L-FE5A380F": ("NAT gateways per Availability Zone", 5),
+    "L-0263D0A3": ("EC2-VPC Elastic IPs", 5),
+    "L-1216C47A": ("Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances", 32),
+    "L-53DA6B97": ("Application Load Balancers per Region", 50),
+    "L-69A177A2": ("Network Load Balancers per Region", 50),
+    "L-7B6409FD": ("DB instances", 40),
+    "L-407747CB": ("Subnets per VPC", 200),
+    "L-B4A6D682": ("Network ACLs per VPC", 200),
+    "L-2AEEBF1A": ("Rules per network ACL", 20),
+    "L-0EA8095F": ("Inbound or outbound rules per security group", 60),
+}
+
+VCPUS = {"t3.micro": 2, "m5.large": 2, "m5.xlarge": 4, "m5.2xlarge": 8}
+
+
+def fail(message, code=254):
+    sys.stderr.write(message + "\n")
+    return code
+
+
+def values(args, flag):
+    """Arguments after `flag`, up to the next --option."""
+    if flag not in args:
+        return []
+    out = []
+    for arg in args[args.index(flag) + 1:]:
+        if arg.startswith("--"):
+            break
+        out.append(arg)
+    return out
+
+
+def answer(service, op, args, state):
+    if service == "service-quotas" and op in ("get-service-quota", "get-aws-default-service-quota"):
+        code = values(args, "--quota-code")[0]
+        name, limit = QUOTAS[code]
+        return {"Quota": {"QuotaCode": code, "QuotaName": name, "Value": float(limit)}}
+    if service == "ec2":
+        if op == "describe-instance-types":
+            types = values(args, "--instance-types")
+            unknown = [t for t in types if t not in VCPUS]
+            if unknown:
+                raise LookupError(f"InvalidInstanceType: {unknown}")
+            return {"InstanceTypes": [
+                {"InstanceType": t, "VCpuInfo": {"DefaultVCpus": VCPUS[t]}} for t in types]}
+        canned = {
+            "describe-vpcs": {"Vpcs": [{"VpcId": f"vpc-{i}"} for i in range(state["vpcs"])]},
+            "describe-internet-gateways": {"InternetGateways": []},
+            "describe-security-groups": {"SecurityGroups": [
+                {"GroupId": f"sg-{i}"} for i in range(state["vpcs"])]},
+            "describe-addresses": {"Addresses": []},
+            "describe-instances": {"Reservations": [{"Instances": [
+                {"InstanceType": "m5.xlarge", "Placement": {"Tenancy": "default"}}
+            ] * state["instances"]}]},
+            "describe-nat-gateways": {"NatGateways": [
+                {"SubnetId": "subnet-a", "State": "available"}] * state["nats"]},
+            "describe-subnets": {"Subnets": [
+                {"SubnetId": "subnet-a", "AvailabilityZone": "ap-southeast-2a", "VpcId": "vpc-0"}]},
+            "describe-network-acls": {"NetworkAcls": []},
+            "describe-security-group-rules": {"SecurityGroupRules": []},
+        }
+        if op in canned:
+            return canned[op]
+    if (service, op) == ("elbv2", "describe-load-balancers"):
+        return {"LoadBalancers": []}
+    if (service, op) == ("rds", "describe-db-instances"):
+        return {"DBInstances": []}
+    raise LookupError(f"fake aws: no canned answer for `{service} {op}`")
+
+
+def main(argv):
+    scenario = os.environ.get("FAKE_AWS_SCENARIO", "ok")
+    if scenario == "denied":
+        return fail("An error occurred (AccessDenied): denied by the fake AWS CLI")
+    if scenario not in SCENARIOS:
+        return fail(f"fake aws: unknown FAKE_AWS_SCENARIO {scenario!r}", 255)
+    if len(argv) < 2:
+        return fail("fake aws: expected `aws <service> <operation> ...`", 255)
+    try:
+        result = answer(argv[0], argv[1], argv[2:], SCENARIOS[scenario])
+    except (LookupError, IndexError) as err:
+        return fail(str(err), 255)
+    print(json.dumps(result))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

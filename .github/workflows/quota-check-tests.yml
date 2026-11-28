@@ -1,0 +1,26 @@
+name: quota-check-tests
+
+# Tests the quota checker itself: unit tests plus a real `terraform plan` of
+# tests/fixtures/terraform checked against a fake AWS CLI. Needs no AWS access.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Unit and offline-plan tests
+        env:
+          REQUIRE_TERRAFORM: "1"  # fail instead of skipping if terraform is missing
+        run: python3 -m unittest discover tests -v
