@@ -70,6 +70,8 @@ class OfflinePlanTests(unittest.TestCase):
         self.assertRow(out, "SG ingress IPv4 rules on aws_security_group.web | 0 | 2 | 60 | ok")
         self.assertRow(out, "SG egress IPv4 rules on aws_security_group.web | 0 | 1 | 60 | ok")
         self.assertRow(out, "NAT gateways in unknown AZ (worst case) | 0 | 1 | 5 | ok")
+        self.assertRow(out, "IPv4 routes in route table aws_route_table.private | 1 | 1 | 500 | ok")
+        self.assertRow(out, "Transit gateways attached to aws_vpc.main | 0 | 1 | 5 | ok")
         self.assertIn("| all Regions | Open quota increase requests per account | 0 | 1 | 20 | ok |", out)
         self.assertRow(out, "Open increase requests for vpc L-B4A6D682 | 0 | 1 | 1 | ok")
 

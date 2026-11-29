@@ -63,6 +63,24 @@ resource "aws_nat_gateway" "main" {
   subnet_id     = aws_subnet.public.id
 }
 
+resource "aws_route_table" "private" {
+  vpc_id = aws_vpc.main.id
+}
+
+resource "aws_route" "default" {
+  route_table_id         = aws_route_table.private.id
+  destination_cidr_block = "0.0.0.0/0"
+  nat_gateway_id         = aws_nat_gateway.main.id
+}
+
+resource "aws_ec2_transit_gateway" "hub" {}
+
+resource "aws_ec2_transit_gateway_vpc_attachment" "main" {
+  vpc_id             = aws_vpc.main.id
+  subnet_ids         = [aws_subnet.public.id]
+  transit_gateway_id = aws_ec2_transit_gateway.hub.id
+}
+
 # 300 is above the fake account's 200, so the apply would open an increase request.
 resource "aws_servicequotas_service_quota" "nacls_per_vpc" {
   service_code = "vpc"

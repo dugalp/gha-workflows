@@ -43,8 +43,10 @@ error is reported as 2.
 ## Covered
 VPCs, internet gateways, security groups, NAT gateways per AZ, Elastic IPs,
 Standard On-Demand vCPUs (`aws_instance` only, including its launch template), ALBs, NLBs, RDS DB instances,
-subnets per VPC, network ACLs per VPC, rules per network ACL (per direction) and
-rules per security group (per direction, IPv4 and IPv6 separately, prefix lists weighted).
+subnets per VPC, network ACLs per VPC, rules per network ACL (per direction),
+rules per security group (per direction, IPv4 and IPv6 separately, prefix lists weighted),
+routes per route table (IPv4 and IPv6 separately), propagated routes per route table
+(estimated), and transit gateways per VPC.
 
 ### Quota increase requests
 `aws_servicequotas_service_quota` opens an increase request when its value is above the
@@ -74,7 +76,19 @@ type is still unknown at plan time, the instance is listed under "Not checked".
   between modules, or `for_each` groups) is pooled as one "unresolved" group. This can
   cause false failures.
 - Unknown rule values are assumed to be one entry and listed under "Not checked".
-- Not checked: security groups per network interface, route tables and routes.
+- Not checked: security groups per network interface.
+
+### Route tables and Transit Gateway
+- Routes per route table counts `aws_route`, inline `route` blocks, gateway endpoint routes
+  (`aws_vpc_endpoint` of type Gateway and its route table associations). A prefix-list route
+  counts as the list's maximum entries. The local route is counted, so a new table starts at 1.
+  Routes to tables that cannot be traced are pooled as one "unresolved" table.
+- Propagated routes (100, not adjustable) arrive over BGP, so the plan cannot show them.
+  When the plan turns on propagation from a VPN gateway, the check assumes it will bring as
+  many routes as it already propagates into any other table. A gateway that propagates
+  nowhere yet is listed under "Not checked".
+- Transit gateways per VPC (5, not adjustable) counts live attachments in AWS, and also
+  fails a second attachment of the same transit gateway to one VPC.
 
 ## Limits
 - Anything else is not checked. Add it in `QUOTAS`, `SIMPLE_TYPES` and `count_usage`.

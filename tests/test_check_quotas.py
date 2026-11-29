@@ -232,6 +232,115 @@ class NetworkTests(unittest.TestCase):
         self.assertEqual(self.run_check(changes, config=config), 0)  # 40 on each copy
 
 
+class RoutingTests(unittest.TestCase):
+    """rtb-1 is an existing table; limit 5 routes per table (per family)."""
+
+    def run_check(self, changes, static=4, v6=0, propagated=0, propagating=(),
+                  vgw_routes=None, attachments=(), config=None):
+        names = {code: name for _, code, name in cq.QUOTAS.values()}
+
+        def call(region, service, op, *args):
+            if service == "service-quotas":
+                code = args[args.index("--quota-code") + 1]
+                return {"Quota": {"QuotaName": names[code],
+                                  "Value": 5 if code == "L-93826ACB" else 100}}
+            if op == "describe-route-tables" and "--route-table-ids" in args:
+                routes = ([{"DestinationCidrBlock": "10.0.0.0/16", "Origin": "CreateRoute"}] * static
+                          + [{"DestinationIpv6CidrBlock": "::/0", "Origin": "CreateRoute"}] * v6
+                          + [{"DestinationCidrBlock": "10.9.0.0/24", "GatewayId": "vgw-old",
+                              "Origin": "EnableVgwRoutePropagation"}] * propagated)
+                return {"RouteTables": [{"Routes": routes, "PropagatingVgws": [
+                    {"GatewayId": g} for g in propagating]}]}
+            if op == "describe-route-tables":  # tables a VPN gateway propagates into
+                vgw = args[-1].split("Values=")[1]
+                n = (vgw_routes or {}).get(vgw, 0)
+                return {"RouteTables": [{"Routes": [
+                    {"GatewayId": vgw, "Origin": "EnableVgwRoutePropagation"}] * n}] if n else []}
+            if op == "describe-managed-prefix-lists":
+                return {"PrefixLists": [{"OwnerId": "123456789012", "MaxEntries": 3,
+                                         "AddressFamily": "IPv4", "PrefixListName": "corp"}]}
+            if op == "describe-transit-gateway-vpc-attachments":
+                return {"TransitGatewayVpcAttachments": [
+                    {"TransitGatewayId": t} for t in attachments]}
+            raise AssertionError(f"unexpected call {service} {op}")
+
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as f:
+            json.dump({"format_version": "1.2", "resource_changes": changes,
+                       "configuration": config or {}}, f)
+            f.flush()
+            with mock.patch.object(cq, "aws", call):
+                return cq.main([f.name, "--region", "ap-southeast-2"])
+
+    def route(self, name="r", **after):
+        change = rc("aws_route", after={"route_table_id": "rtb-1",
+                                        "destination_cidr_block": "0.0.0.0/0", **after})
+        change["address"] = f"aws_route.{name}"
+        return change
+
+    def test_route_on_existing_table(self):
+        self.assertEqual(self.run_check([self.route()], static=4), 0)
+        self.assertEqual(self.run_check([self.route()], static=5), 1)
+
+    def test_ipv4_and_ipv6_counted_separately(self):
+        v6 = self.route(destination_cidr_block="", destination_ipv6_cidr_block="::/0")
+        self.assertEqual(self.run_check([v6], static=5, v6=4), 0)
+        self.assertEqual(self.run_check([v6], static=0, v6=5), 1)
+
+    def test_prefix_list_route_counts_max_entries(self):
+        listed = self.route(destination_cidr_block="", destination_prefix_list_id="pl-1")
+        self.assertEqual(self.run_check([listed], static=2), 0)  # 2 + 3
+        self.assertEqual(self.run_check([listed], static=3), 1)  # 3 + 3
+
+    def test_new_table_counts_local_route(self):
+        def table(n):
+            return rc("aws_route_table", after={"route": [
+                {"cidr_block": f"10.{i}.0.0/16", "ipv6_cidr_block": ""} for i in range(n)]})
+        self.assertEqual(self.run_check([table(4)]), 0)  # local + 4
+        self.assertEqual(self.run_check([table(5)]), 1)  # local + 5
+
+    def test_routes_resolved_to_new_tables(self):
+        changes, resources = [], []
+        for name in ("a", "b"):
+            table = rc("aws_route_table", after={"route": []})
+            table["address"] = f"aws_route_table.{name}"
+            changes.append(table)
+            for i in range(3):
+                route = self.route(f"{name}{i}", route_table_id=None)
+                changes.append(route)
+                resources.append({"address": route["address"], "expressions": {"route_table_id": {
+                    "references": [f"aws_route_table.{name}.id", f"aws_route_table.{name}"]}}})
+        config = {"root_module": {"resources": resources}}
+        self.assertEqual(self.run_check(changes, config=config), 0)  # local + 3 each
+        self.assertEqual(self.run_check(changes), 1)                 # 6 pooled
+
+    def test_gateway_endpoint_adds_a_route(self):
+        endpoint = rc("aws_vpc_endpoint", after={"vpc_endpoint_type": "Gateway",
+                                                 "route_table_ids": ["rtb-1"]})
+        self.assertEqual(self.run_check([endpoint], static=4), 0)
+        self.assertEqual(self.run_check([endpoint], static=5), 1)
+        interface = rc("aws_vpc_endpoint", after={"vpc_endpoint_type": "Interface"})
+        self.assertEqual(self.run_check([interface], static=5), 0)
+
+    def test_propagation_estimated_from_other_tables(self):
+        propagation = rc("aws_vpn_gateway_route_propagation",
+                         after={"route_table_id": "rtb-1", "vpn_gateway_id": "vgw-1"})
+        self.assertEqual(self.run_check([propagation], propagated=60, vgw_routes={"vgw-1": 40}), 0)
+        self.assertEqual(self.run_check([propagation], propagated=60, vgw_routes={"vgw-1": 41}), 1)
+        # Gateway propagates nowhere yet: unknown, so warned rather than failed.
+        self.assertEqual(self.run_check([propagation], propagated=99), 0)
+        # Already propagating from this gateway: nothing new.
+        self.assertEqual(self.run_check([propagation], propagated=99, propagating=["vgw-1"],
+                                        vgw_routes={"vgw-1": 50}), 0)
+
+    def test_transit_gateways_per_vpc(self):
+        attach = rc("aws_ec2_transit_gateway_vpc_attachment",
+                    after={"vpc_id": "vpc-1", "transit_gateway_id": "tgw-new"})
+        self.assertEqual(self.run_check([attach], attachments=["tgw-1", "tgw-2", "tgw-3", "tgw-4"]), 0)
+        self.assertEqual(self.run_check([attach], attachments=["tgw-1", "tgw-2", "tgw-3", "tgw-4",
+                                                               "tgw-5"]), 1)
+        self.assertEqual(self.run_check([attach], attachments=["tgw-new"]), 1)  # same gateway twice
+
+
 def quota_request(value=300, actions=("create",), before=None, region=None):
     after = {"service_code": "vpc", "quota_code": "L-B4A6D682", "value": value}
     if region:

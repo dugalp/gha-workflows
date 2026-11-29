@@ -16,6 +16,8 @@
       "ec2:DescribeNetworkAcls",
       "ec2:DescribeSecurityGroupRules",
       "ec2:DescribeManagedPrefixLists",
+      "ec2:DescribeRouteTables",
+      "ec2:DescribeTransitGatewayVpcAttachments",
       "ec2:DescribeInstances",
       "ec2:DescribeInstanceTypes",
       "ec2:DescribeLaunchTemplateVersions",

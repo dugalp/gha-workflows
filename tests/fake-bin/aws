@@ -33,6 +33,7 @@ QUOTAS = {
     "L-B4A6D682": ("Network ACLs per VPC", 200),
     "L-2AEEBF1A": ("Rules per network ACL", 20),
     "L-0EA8095F": ("Inbound or outbound rules per security group", 60),
+    "L-93826ACB": ("Routes per route table", 500),
 }
 
 VCPUS = {"t3.micro": 2, "m5.large": 2, "m5.xlarge": 4, "m5.2xlarge": 8}

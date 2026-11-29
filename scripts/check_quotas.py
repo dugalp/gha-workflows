@@ -13,6 +13,7 @@ import sys
 from collections import Counter
 
 import quota_requests
+from routing_quotas import ROUTE_TYPES, Routing
 from network_quotas import (NACL_TYPES, SG_TYPES, Network, config_references,
                             expressions_for, referenced)
 
@@ -31,6 +32,7 @@ QUOTAS = {
     "nacl": ("vpc", "L-B4A6D682", "Network ACLs per VPC"),
     "nacl_rules": ("vpc", "L-2AEEBF1A", "Rules per network ACL"),
     "sg_rules": ("vpc", "L-0EA8095F", "rules per security group"),
+    "routes": ("vpc", "L-93826ACB", "Routes per route table"),
 }
 
 SIMPLE_TYPES = {
@@ -176,7 +178,7 @@ def analyse_plan(plan, default_region):
         unknown = change.get("after_unknown") or {}
         region = after.get("region") or default_region
         creating = "create" in actions
-        if rtype in SG_TYPES | NACL_TYPES | {"aws_subnet"}:
+        if rtype in SG_TYPES | NACL_TYPES | ROUTE_TYPES | {"aws_subnet"}:
             bucket(region)["network"].append(rc)
         if rtype == "aws_vpc" and actions in (["create"], ["create", "delete"]):
             bucket(region)["count"]["sg"] += 1  # the VPC's default security group
@@ -302,10 +304,12 @@ def evaluate(regions, plan, warnings, default_region):
                 rows.append((region, "Standard On-Demand vCPUs", *result,
                              quota_limit(region, "vcpu")))
         network = Network(plan, region, aws, quota_limit, CheckError)
+        routing = Routing(plan, region, aws, quota_limit, CheckError, network.prefix_weight)
         for rc in demand["network"]:
             network.add(rc)
-        rows += network.rows()
-        warnings += network.warnings
+            routing.add(rc)
+        rows += network.rows() + routing.rows()
+        warnings += network.warnings + routing.warnings
         if demand["nat"]:
             limit = quota_limit(region, "nat")
             for az, used, added in check_nat(region, demand["nat"]):
