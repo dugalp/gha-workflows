@@ -29,6 +29,24 @@ request and fails if it would exceed an AWS quota.
    until you update it. `terraform-version` defaults to 1.17.2.
 3. Make `quota-check / speculative-plan` a required status check.
 
+## Next steps: rolling out the current version
+1. **Pin callers to the current checker:** use
+   `85213e3794c2ce33f4ec2aaa7347d2d4436deaec` in both `uses:` and `checker-ref`. Later
+   documentation-only commits don't change behaviour, so this hash stays valid until the
+   checker itself changes.
+2. **Update each plan role** to the current `iam/quota-check-policy.json`. If a role was
+   created from the first version of the policy, these actions are new:
+   - `servicequotas:ListRequestedServiceQuotaChangeHistory` and `ec2:DescribeRegions`:
+     open quota increase requests
+   - `ec2:DescribeLaunchTemplateVersions`: instances launched from a template
+   - `ec2:DescribeRouteTables`: routes per route table and propagated routes
+   - `ec2:DescribeTransitGatewayVpcAttachments`: transit gateways per VPC
+
+   A missing action makes the check fail with "could not verify" (exit 2) on any plan
+   that needs it.
+3. **Start with the core-account repos.** That's Phase 1 of
+   `aws-service-quota-governance-plan.md`, which also lists the remaining work.
+
 Tests: `python3 -m unittest discover tests`
 
 `tests/test_offline_plan.py` runs a real `terraform plan` of `tests/fixtures/terraform`
