@@ -18,6 +18,7 @@
       "ec2:DescribeManagedPrefixLists",
       "ec2:DescribeInstances",
       "ec2:DescribeInstanceTypes",
+      "ec2:DescribeLaunchTemplateVersions",
       "elasticloadbalancing:DescribeLoadBalancers",
       "rds:DescribeDBInstances"
     ],

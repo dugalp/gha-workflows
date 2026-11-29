@@ -13,7 +13,8 @@ import sys
 from collections import Counter
 
 import quota_requests
-from network_quotas import NACL_TYPES, SG_TYPES, Network
+from network_quotas import (NACL_TYPES, SG_TYPES, Network, config_references,
+                            expressions_for, referenced)
 
 # key: (service, quota code, text expected in the quota name)
 QUOTAS = {
@@ -53,12 +54,19 @@ class CheckError(Exception):
     """The check could not be completed, so the pipeline must not pass."""
 
 
+_responses = {}
+
+
 def aws(region, *args):
-    cmd = ["aws", *args, "--region", region, "--output", "json"]
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    if result.returncode != 0:
-        raise CheckError(f"{' '.join(cmd)}\n{result.stderr.strip()}")
-    return json.loads(result.stdout)
+    """Run a read-only AWS CLI call. Identical calls are made once per run."""
+    key = (region, *args)
+    if key not in _responses:
+        cmd = ["aws", *args, "--region", region, "--output", "json"]
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        if result.returncode != 0:
+            raise CheckError(f"{' '.join(cmd)}\n{result.stderr.strip()}")
+        _responses[key] = result.stdout
+    return json.loads(_responses[key])  # a fresh copy, so callers cannot alter the cache
 
 
 def quota_limit(region, key):
@@ -101,6 +109,45 @@ def quota_key(rtype, values):
     return SIMPLE_TYPES.get(rtype)
 
 
+def is_spot(options):
+    return any(o.get("market_type") == "spot" for o in options or [])
+
+
+def planned_launch_template(rc, plan, refs):
+    """`after` of the launch template in the plan that the instance points at, or None."""
+    changes = {r["address"]: r for r in plan.get("resource_changes", [])
+               if r.get("mode") == "managed"}
+    for block in expressions_for(rc, refs).get("launch_template") or []:
+        for field in ("id", "name"):
+            for ref in block.get(field, {}).get("references", []):
+                if not ref.startswith("aws_launch_template."):
+                    continue
+                matches = referenced(rc, ref, changes)
+                if len(matches) == 1:
+                    return changes[matches[0]]["change"].get("after") or {}
+    return None
+
+
+def launch_template_type(rc, plan, refs, region):
+    """(instance type or None, spot?) from the instance's launch template."""
+    planned = planned_launch_template(rc, plan, refs)
+    if planned is not None:
+        return planned.get("instance_type"), is_spot(planned.get("instance_market_options"))
+    change = rc["change"]
+    block = ((change.get("after") or {}).get("launch_template") or [{}])[0]
+    hidden = (change.get("after_unknown") or {}).get("launch_template")
+    hidden = hidden[0] if isinstance(hidden, list) and hidden and isinstance(hidden[0], dict) else {}
+    if hidden.get("version") is True or not (block.get("id") or block.get("name")):
+        return None, False
+    which = (["--launch-template-id", block["id"]] if block.get("id")
+             else ["--launch-template-name", block["name"]])
+    found = aws(region, "ec2", "describe-launch-template-versions", *which,
+                "--versions", block.get("version") or "$Default")["LaunchTemplateVersions"]
+    data = found[0]["LaunchTemplateData"] if found else {}
+    market = (data.get("InstanceMarketOptions") or {}).get("MarketType")
+    return data.get("InstanceType"), market == "spot"
+
+
 def analyse_plan(plan, default_region):
     """Return {region: demand} and a list of warnings.
 
@@ -109,6 +156,7 @@ def analyse_plan(plan, default_region):
     delete-then-create replacement nets to zero; create_before_destroy does not.
     """
     regions, warnings = {}, []
+    refs = config_references(plan)
 
     def bucket(region):
         return regions.setdefault(region, {
@@ -135,15 +183,22 @@ def analyse_plan(plan, default_region):
         delete_first = actions == ["delete", "create"]
 
         if rtype == "aws_instance":
-            if after.get("instance_market_options") and any(
-                    o.get("market_type") == "spot" for o in after["instance_market_options"]):
-                continue
             if after.get("tenancy") == "host":
                 continue
             new = after.get("instance_type")
             old = before.get("instance_type")
+            spot = is_spot(after.get("instance_market_options"))
             if not new or unknown.get("instance_type") is True:
-                raise CheckError(f"{address}: instance_type is not known at plan time")
+                if not (after.get("launch_template") or unknown.get("launch_template")):
+                    raise CheckError(f"{address}: instance_type is not known at plan time")
+                new, template_spot = launch_template_type(rc, plan, refs, region)
+                spot = spot or template_spot
+                if not new and not spot:
+                    warnings.append(f"{address}: instance type from the launch template is not "
+                                    "known at plan time, so its vCPUs are not checked")
+                    continue
+            if spot:
+                continue
             # A replacement with create_before_destroy needs room for both.
             release = old if (delete_first or actions == ["update"]) else None
             if actions == ["update"] and old == new:
@@ -285,7 +340,7 @@ def main(argv=None):
             raise CheckError("Not a complete `terraform show -json` plan")
         regions, warnings = analyse_plan(plan, args.region)
         rows = evaluate(regions, plan, warnings, args.region)
-    except (CheckError, OSError, ValueError, KeyError, IndexError) as err:
+    except Exception as err:  # anything unexpected means "could not verify", not "over quota"
         print(f"::error::Quota check could not complete: {err!r}", file=sys.stderr)
         return 2
     text = report(rows, warnings)

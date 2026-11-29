@@ -15,7 +15,7 @@ def rc(rtype, actions=("create",), before=None, after=None):
                        "after": after or {}, "after_unknown": {}}}
 
 
-def fake_aws(vpcs=4, error=None):
+def fake_aws(vpcs=4, error=None, template=None):
     names = {code: name for _, code, name in cq.QUOTAS.values()}
     limits = {"L-F678F1CE": 5, "L-1216C47A": 8, "L-FE5A380F": 1}
 
@@ -36,14 +36,25 @@ def fake_aws(vpcs=4, error=None):
             "describe-nat-gateways": {"NatGateways": [{"SubnetId": "subnet-a"}]},
             "describe-subnets": {"Subnets": [
                 {"SubnetId": "subnet-a", "AvailabilityZone": "az-a"}]},
+            "describe-launch-template-versions": {"LaunchTemplateVersions": [
+                {"LaunchTemplateData": template or {}}]},
         }[op]
     return call
 
 
+def from_template(block, unknown_block=None):
+    """An aws_instance whose type comes from a launch template."""
+    change = rc("aws_instance", after={"launch_template": [block]})
+    change["change"]["after_unknown"] = {"instance_type": True,
+                                         "launch_template": [unknown_block or {}]}
+    return change
+
+
 class QuotaTests(unittest.TestCase):
-    def run_check(self, changes, **kwargs):
+    def run_check(self, changes, config=None, **kwargs):
         with tempfile.NamedTemporaryFile("w", suffix=".json") as f:
-            json.dump({"format_version": "1.2", "resource_changes": changes}, f)
+            json.dump({"format_version": "1.2", "resource_changes": changes,
+                       "configuration": config or {}}, f)
             f.flush()
             with mock.patch.object(cq, "aws", fake_aws(**kwargs)):
                 return cq.main([f.name, "--region", "ap-southeast-2"])
@@ -74,6 +85,52 @@ class QuotaTests(unittest.TestCase):
     def test_fails_closed(self):
         self.assertEqual(self.run_check([rc("aws_vpc")], error="AccessDenied"), 2)
         self.assertEqual(self.run_check([rc("aws_instance")]), 2)
+
+    def test_unexpected_error_is_could_not_verify(self):
+        broken = rc("aws_vpc")
+        broken["change"]["after"] = ["not", "an", "object"]  # AttributeError inside the check
+        self.assertEqual(self.run_check([broken]), 2)
+
+    def test_existing_launch_template(self):
+        instance = from_template({"id": "lt-1", "version": "$Default"})
+        self.assertEqual(self.run_check([instance], template={"InstanceType": "m5.xlarge"}), 0)
+        self.assertEqual(self.run_check([instance], template={"InstanceType": "m5.2xlarge"}), 1)
+        spot = {"InstanceType": "m5.2xlarge", "InstanceMarketOptions": {"MarketType": "spot"}}
+        self.assertEqual(self.run_check([instance], template=spot), 0)
+
+    def test_launch_template_in_plan(self):
+        template = rc("aws_launch_template", after={"instance_type": "m5.2xlarge"})
+        template["address"] = "aws_launch_template.app"
+        instance = from_template({"version": "$Latest"}, {"id": True})
+        config = {"root_module": {"resources": [{
+            "address": "aws_instance.x",
+            "expressions": {"launch_template": [{"id": {"references": [
+                "aws_launch_template.app.id", "aws_launch_template.app"]}}]}}]}}
+        self.assertEqual(self.run_check([template, instance], config=config), 1)
+        template["change"]["after"]["instance_type"] = "m5.xlarge"
+        self.assertEqual(self.run_check([template, instance], config=config), 0)
+
+    def test_launch_template_inside_module_instances(self):
+        # Each copy of the module uses its own template: m5.xlarge in [0], m5.2xlarge in [1].
+        changes = []
+        for i, itype in ((0, "m5.xlarge"), (1, "m5.2xlarge")):
+            module = f"module.m[{i}]"
+            template = rc("aws_launch_template", after={"instance_type": itype})
+            template.update(address=f"{module}.aws_launch_template.t", module_address=module)
+            instance = from_template({"version": "$Latest"}, {"id": True})
+            instance.update(address=f"{module}.aws_instance.x", module_address=module)
+            changes += [template, instance]
+        config = {"root_module": {"module_calls": {"m": {"module": {"resources": [{
+            "address": "aws_instance.x",
+            "expressions": {"launch_template": [{"id": {"references": [
+                "aws_launch_template.t.id", "aws_launch_template.t"]}}]}}]}}}}}
+        self.assertEqual(self.run_check(changes[:2], config=config), 0)  # 4 + 4 of 8
+        self.assertEqual(self.run_check(changes, config=config), 1)      # 4 + 4 + 8 of 8
+
+    def test_launch_template_type_unknown_is_skipped(self):
+        # Template id unknown and not traceable to the plan: warn, do not fail.
+        instance = from_template({"version": "$Latest"}, {"id": True})
+        self.assertEqual(self.run_check([instance]), 0)
 
 
 class NetworkTests(unittest.TestCase):
@@ -154,6 +211,26 @@ class NetworkTests(unittest.TestCase):
         self.assertEqual(self.run_check(changes, config=config), 0)  # 40 each
         self.assertEqual(self.run_check(changes), 1)                 # 80 pooled
 
+    def test_rules_resolved_inside_module_instances(self):
+        # module.m[0] and module.m[1] each have a group with 40 rules (count = 40).
+        changes = []
+        for i in (0, 1):
+            module = f"module.m[{i}]"
+            group = rc("aws_security_group")
+            group.update(address=f"{module}.aws_security_group.g", module_address=module)
+            group["change"]["after_unknown"] = {"ingress": True, "egress": True}
+            changes.append(group)
+            for n in range(40):
+                rule = rc("aws_vpc_security_group_ingress_rule", after={"cidr_ipv4": "x"})
+                rule.update(address=f"{module}.aws_vpc_security_group_ingress_rule.r[{n}]",
+                            module_address=module)
+                changes.append(rule)
+        config = {"root_module": {"module_calls": {"m": {"module": {"resources": [{
+            "address": "aws_vpc_security_group_ingress_rule.r",
+            "expressions": {"security_group_id": {"references": [
+                "aws_security_group.g.id", "aws_security_group.g"]}}}]}}}}}
+        self.assertEqual(self.run_check(changes, config=config), 0)  # 40 on each copy
+
 
 def quota_request(value=300, actions=("create",), before=None, region=None):
     after = {"service_code": "vpc", "quota_code": "L-B4A6D682", "value": value}
@@ -206,6 +283,16 @@ class QuotaRequestTests(unittest.TestCase):
         # Same quota open in another Region does not block this one.
         self.assertEqual(self.run_check(
             [quota_request()], open=[("us-east-1", "vpc", "L-B4A6D682", "PENDING")]), 0)
+
+    def test_update_with_open_request_only_warns(self):
+        # The provider turns "already open" into a warning on update, so it is not a failure
+        # and no new request counts against the account-wide cap.
+        update = quota_request(400, ("update",), {"value": 200})
+        same = [("ap-southeast-2", "vpc", "L-B4A6D682", "PENDING")]
+        self.assertEqual(self.run_check([update], open=same), 0)
+        self.assertEqual(self.run_check([update], open=same + self.others(19)), 0)
+        # Without an open request for that quota, the update does request.
+        self.assertEqual(self.run_check([update], open=self.others(20)), 1)
 
     def test_two_requests_for_one_quota(self):
         second = quota_request()

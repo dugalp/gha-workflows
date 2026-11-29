@@ -33,7 +33,8 @@ class OfflinePlanTests(unittest.TestCase):
             raise RuntimeError("REQUIRE_TERRAFORM is set but terraform is not on PATH")
         cls.tmp = tempfile.TemporaryDirectory()
         work = Path(cls.tmp.name) / "tf"
-        shutil.copytree(FIXTURE, work, ignore=shutil.ignore_patterns(".terraform*", "*.tfstate*"))
+        # Keep .terraform.lock.hcl so the pinned provider version is used.
+        shutil.copytree(FIXTURE, work, ignore=shutil.ignore_patterns(".terraform", "*.tfstate*"))
         env = {**os.environ, "TF_IN_AUTOMATION": "1"}
         tf = [TERRAFORM, f"-chdir={work}"]
         run([*tf, "init", "-input=false", "-no-color"], env=env)
@@ -63,7 +64,8 @@ class OfflinePlanTests(unittest.TestCase):
         # one aws_security_group plus each new VPC's default group
         self.assertRow(out, "security groups per Region | 1 | 3 | 2500 | ok")
         self.assertRow(out, "Elastic IP | 0 | 1 | 5 | ok")
-        self.assertRow(out, "Standard On-Demand vCPUs | 4 | 8 | 32 | ok")
+        # m5.2xlarge (8) plus m5.large (2) from the launch template
+        self.assertRow(out, "Standard On-Demand vCPUs | 4 | 10 | 32 | ok")
         self.assertRow(out, "Subnets in (new VPCs) | 0 | 1 | 200 | ok")
         self.assertRow(out, "SG ingress IPv4 rules on aws_security_group.web | 0 | 2 | 60 | ok")
         self.assertRow(out, "SG egress IPv4 rules on aws_security_group.web | 0 | 1 | 60 | ok")
@@ -76,7 +78,7 @@ class OfflinePlanTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         out = result.stdout
         self.assertRow(out, "VPCs per Region | 4 | 2 | 5 | **EXCEEDED**")
-        self.assertRow(out, "Standard On-Demand vCPUs | 28 | 8 | 32 | **EXCEEDED**")
+        self.assertRow(out, "Standard On-Demand vCPUs | 28 | 10 | 32 | **EXCEEDED**")
         self.assertRow(out, "NAT gateways in unknown AZ (worst case) | 5 | 1 | 5 | **EXCEEDED**")
         self.assertIn("::error::ap-southeast-2: VPCs per Region would be 6, limit 5", out)
         self.assertIn("| all Regions | Open quota increase requests per account | 20 | 1 | 20 | **EXCEEDED** |", out)

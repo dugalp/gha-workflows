@@ -1,13 +1,33 @@
 # Terraform quota gate
 
-Runs a speculative `terraform plan` on each pull request and fails if it would exceed an AWS quota.
+A reusable GitHub Actions workflow that runs a speculative `terraform plan` on each pull
+request and fails if it would exceed an AWS quota.
 
 ## Setup
-1. Copy these folders into your repo root.
-2. In the workflow, set `AWS_REGION` and `TF_DIR`; add any backend config or var files.
-3. Create an OIDC role for pull requests with read access for `plan` (and state), plus
+1. Create an OIDC role for pull requests with read access for `plan` (and state), plus
    `iam/quota-check-policy.json`. Save its ARN as the repo variable `AWS_PLAN_ROLE_ARN`.
-4. Make `speculative-plan` a required status check.
+2. Add a workflow like this to the repo that holds your Terraform:
+   ```yaml
+   name: quota-check
+   on:
+     pull_request:  # no path filter, so it is safe to make this a required check
+   jobs:
+     quota-check:
+       uses: dugalp/gha-workflows/.github/workflows/terraform-quota-check.yml@<commit>
+       permissions:
+         contents: read
+         id-token: write
+       with:
+         aws-region: ap-southeast-2
+         aws-role-arn: ${{ vars.AWS_PLAN_ROLE_ARN }}
+         working-directory: terraform
+         checker-ref: <commit>                        # same commit as in `uses:`
+         # init-args: -backend-config=env/dev.hcl
+         # plan-args: -var-file=env/dev.tfvars
+   ```
+   Use a full commit hash for both `<commit>`s, so a change here cannot alter your gate
+   until you update it. `terraform-version` defaults to 1.17.2.
+3. Make `quota-check / speculative-plan` a required status check.
 
 Tests: `python3 -m unittest discover tests`
 
@@ -17,11 +37,12 @@ It is skipped when Terraform is not installed; the `quota-check-tests` workflow 
 Set `FAKE_AWS_SCENARIO` to `ok`, `over` or `denied` to try the fake CLI by hand.
 
 ## Exit codes
-0 within quota, 1 would exceed, 2 could not verify (also fails the job).
+0 within quota, 1 would exceed, 2 could not verify (also fails the job). Any unexpected
+error is reported as 2.
 
 ## Covered
 VPCs, internet gateways, security groups, NAT gateways per AZ, Elastic IPs,
-Standard On-Demand vCPUs (`aws_instance` only), ALBs, NLBs, RDS DB instances,
+Standard On-Demand vCPUs (`aws_instance` only, including its launch template), ALBs, NLBs, RDS DB instances,
 subnets per VPC, network ACLs per VPC, rules per network ACL (per direction) and
 rules per security group (per direction, IPv4 and IPv6 separately, prefix lists weighted).
 
@@ -30,10 +51,22 @@ rules per security group (per direction, IPv4 and IPv6 separately, prefix lists 
 current quota. AWS rejects the apply with `QuotaExceededException` when too many are open:
 20 per account across all Regions, 2 per opt-in Region and 1 per quota. These caps are fixed,
 so they are built into `scripts/quota_requests.py` rather than read from Service Quotas.
-- Open means `PENDING` or `CASE_OPENED`. AWS does not define "active", so this is an inference.
-- Every enabled Region's request history is read, one call per Region, but only when the
-  plan would open a request.
+- **Needs AWS Support verification:** that the 20-request cap counts requests across all
+  Regions together is our reading of "per account (Global)" in the AWS docs, and so is the
+  meaning of "active" below.
+- Open means `PENDING` or `CASE_OPENED`.
+- Creating the resource while a request for the same quota is open fails the apply, so
+  the check fails. Updating it only gets a provider warning and requests nothing, so the
+  check lists it under "Not checked" and does not count it.
+- Every enabled Region's request history is read in parallel, but only when the plan
+  would open a request.
 - A value unknown at plan time is assumed to open a request.
+
+### Instances and launch templates
+When an `aws_instance` takes its type from a launch template, the type is read from the
+template in the plan if the instance references it, otherwise from AWS by template ID or
+name and version. A spot market setting in either place means it is not counted. If the
+type is still unknown at plan time, the instance is listed under "Not checked".
 
 ### Network checks
 - All subnets and ACLs in not-yet-created VPCs are pooled as if they shared one new VPC.
@@ -55,5 +88,6 @@ so they are built into `scripts/quota_requests.py` rather than read from Service
 
 ## Security
 `plan` executes providers and data sources from the PR with the role's credentials.
-Keep the role read-only, and protect the workflow and script with CODEOWNERS.
+Keep the role read-only, and protect the workflow and script with CODEOWNERS. Actions are pinned to commit hashes; the test fixture pins the
+AWS provider in `tests/fixtures/terraform/.terraform.lock.hcl`.
 Fork pull requests cannot obtain the OIDC token, so the check fails for them.

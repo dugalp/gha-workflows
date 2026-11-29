@@ -7,7 +7,7 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = ">= 5.0"
+      version = "~> 6.0" # exact version and hashes are in .terraform.lock.hcl
     }
   }
 }
@@ -68,6 +68,22 @@ resource "aws_servicequotas_service_quota" "nacls_per_vpc" {
   service_code = "vpc"
   quota_code   = "L-B4A6D682" # Network ACLs per VPC
   value        = 300
+}
+
+# This instance takes its type from the launch template above it in the plan.
+resource "aws_launch_template" "worker" {
+  name_prefix   = "worker-"
+  image_id      = "ami-12345678"
+  instance_type = "m5.large"
+}
+
+resource "aws_instance" "worker" {
+  subnet_id = aws_subnet.public.id
+
+  launch_template {
+    id      = aws_launch_template.worker.id
+    version = "$Latest"
+  }
 }
 
 resource "aws_instance" "app" {

@@ -42,15 +42,31 @@ def strip_index(address):
     return "".join(out)
 
 
+def expressions_for(rc, refs):
+    """Configuration expressions of rc's resource block."""
+    module = rc.get("module_address", "")
+    prefix = f"{strip_index(module)}." if module else ""
+    return refs.get((prefix, strip_index(rc["address"])[len(prefix):]), {})
+
+
+def referenced(rc, ref, addresses):
+    """Addresses that `ref` (e.g. "aws_x.y.id") can mean, from rc's own module instance.
+
+    A reference inside a module points at a resource in the same module instance,
+    so module.m[0] and module.m[1] each resolve to their own copy.
+    """
+    module = rc.get("module_address", "")
+    prefix = f"{module}." if module else ""
+    target = ".".join(strip_index(ref).split(".")[:2])
+    return [a for a in addresses
+            if a.startswith(prefix) and strip_index(a[len(prefix):]) == target]
+
+
 def resolve_parent(rc, attr, parent_type, refs, planned):
     """Address of the planned resource that rc[attr] points at, or None."""
-    module = rc.get("module_address", "")
-    module = f"{module}." if module else ""
-    expressions = refs.get((strip_index(module), strip_index(rc["address"])[len(strip_index(module)):]), {})
-    for ref in expressions.get(attr, {}).get("references", []):
+    for ref in expressions_for(rc, refs).get(attr, {}).get("references", []):
         if ref.startswith(parent_type + "."):
-            base = module + ".".join(strip_index(ref).split(".")[:2])
-            matches = [a for a in planned if strip_index(a) == base]
+            matches = referenced(rc, ref, planned)
             if len(matches) == 1:
                 return matches[0]
     return None
